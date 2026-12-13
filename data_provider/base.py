@@ -37,6 +37,7 @@ from src.services.market_symbol_utils import is_suffix_market_symbol
 from src.services.run_diagnostics import record_provider_run, record_provider_run_started
 from src.services.stock_list_parser import AnalysisTarget, ParseStatus, parse_analysis_target
 from .fundamental_adapter import AkshareFundamentalAdapter
+from .hithink_adapter import HithinkFundamentalAdapter
 from .yfinance_fundamental_adapter import YfinanceFundamentalAdapter
 from .realtime_types import CircuitBreaker
 
@@ -728,6 +729,7 @@ class DataFetcherManager:
             # 默认数据源将在首次使用时延迟加载
             self._init_default_fetchers()
         self._fundamental_adapter = AkshareFundamentalAdapter()
+        self._hithink_adapter = HithinkFundamentalAdapter()
         self._yfinance_fundamental_adapter = YfinanceFundamentalAdapter()
         self._futu_fundamental_fetcher = None
         self._tickflow_fetcher = None
@@ -4690,6 +4692,27 @@ class DataFetcherManager:
             institution_payload = {}
         else:
             institution_payload = dict(institution_payload)
+
+        # Tonghuashun (Hithink) supplement: fill missing growth/earnings/valuation.
+        try:
+            if getattr(self, "_hithink_adapter", None) is not None and self._hithink_adapter.enabled:
+                _ht = self._hithink_adapter.get_fundamental_bundle(stock_code)
+                for _k, _v in (_ht.get("growth") or {}).items():
+                    if growth_payload.get(_k) is None and _v is not None:
+                        growth_payload[_k] = _v
+                if not earnings_payload.get("financial_report") and (_ht.get("earnings") or {}).get("financial_report"):
+                    earnings_payload["financial_report"] = _ht["earnings"]["financial_report"]
+                _val = self._hithink_adapter.get_valuation(stock_code)
+                if _val:
+                    _vp = result_ctx["valuation"].get("data") or {}
+                    for _k in ("pe_ratio", "pb_ratio"):
+                        if _vp.get(_k) is None and _val.get(_k) is not None:
+                            _vp[_k] = _val[_k]
+                    result_ctx["valuation"]["data"] = _vp
+                    if result_ctx["valuation"].get("status") in ("not_supported", "failed", "partial"):
+                        result_ctx["valuation"]["status"] = "partial"
+        except Exception:
+            pass
 
         # Derive TTM dividend yield from already-fetched quote price; avoid extra quote calls.
         earnings_extra_errors: List[str] = []
